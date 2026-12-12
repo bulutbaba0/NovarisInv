@@ -1,0 +1,25 @@
+ayarlar:
+  yeni-grupta-temizle: true
+  can-ve-aclik-ayir: true
+  xp-ayir: true
+  iksir-efektlerini-ayir: true
+  otomatik-kayit-dakika: 5
+
+mesajlar:
+  prefix: "&6&lNOVARIS &8» &7"
+  yenilendi: "&aNovarisInv yapilandirmasi ve verileri yenilendi!"
+  yetki-yok: "&cBu komutu kullanma yetkiniz bulunmuyor."
+
+gruplar:
+  boxpvp_agi:
+    - lobii
+    - boxpvp
+    - kutu
+    - dunya
+    - end
+    - arenaa
+    - duellll
+    - netherrr
+
+prefix-gruplar:
+  boxpvp: boxpvp_agi
