@@ -1,0 +1,17 @@
+name: NovarisInv
+version: 1.0.0
+main: com.novaris.inv.NovarisInv
+api-version: '1.21'
+author: Novaris
+description: Dunya ve grup bazli envanter senkronizasyonu
+
+commands:
+  novarisinv:
+    description: NovarisInv yapilandirmasini ve verilerini yeniler
+    aliases: [ninv, novarisenvarter]
+    usage: /<command>
+
+permissions:
+  novaris.inv.admin:
+    description: NovarisInv yenileme yetkisi
+    default: op
