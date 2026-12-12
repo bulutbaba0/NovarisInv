@@ -1,0 +1,334 @@
+package com.novaris.inv;
+
+import org.bukkit.GameMode;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.util.io.BukkitObjectInputStream;
+import org.bukkit.util.io.BukkitObjectOutputStream;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
+public class InventoryManager {
+
+    private final NovarisInv plugin;
+    private final File dataFile;
+    private YamlConfiguration dataConfig;
+
+    private final Map<String, String> worldToGroup = new HashMap<>();
+    private final Map<String, String> prefixToGroup = new HashMap<>();
+    private final Map<String, PlayerSnapshot> snapshots = new HashMap<>();
+
+    public InventoryManager(NovarisInv plugin) {
+        this.plugin = plugin;
+        this.dataFile = new File(plugin.getDataFolder(), "inventories.yml");
+        loadGroups();
+    }
+
+    public void loadGroups() {
+        worldToGroup.clear();
+        prefixToGroup.clear();
+
+        ConfigurationSection gruplar = plugin.getConfig().getConfigurationSection("gruplar");
+        if (gruplar != null) {
+            for (String grupAdi : gruplar.getKeys(false)) {
+                List<String> dunyalar = gruplar.getStringList(grupAdi);
+                for (String dunya : dunyalar) {
+                    worldToGroup.put(dunya.toLowerCase(Locale.ROOT), grupAdi.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+
+        ConfigurationSection prefixGruplar = plugin.getConfig().getConfigurationSection("prefix-gruplar");
+        if (prefixGruplar != null) {
+            for (String onEk : prefixGruplar.getKeys(false)) {
+                String hedefGrup = prefixGruplar.getString(onEk);
+                if (hedefGrup != null && !hedefGrup.isBlank()) {
+                    prefixToGroup.put(onEk.toLowerCase(Locale.ROOT), hedefGrup.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+    }
+
+    public String getGroupForWorld(String worldName) {
+        String key = worldName.toLowerCase(Locale.ROOT);
+        if (worldToGroup.containsKey(key)) {
+            return worldToGroup.get(key);
+        }
+        for (Map.Entry<String, String> entry : prefixToGroup.entrySet()) {
+            if (key.startsWith(entry.getKey())) {
+                return entry.getValue();
+            }
+        }
+        return "world_" + key;
+    }
+
+    public void loadData() {
+        snapshots.clear();
+        if (!dataFile.exists()) {
+            dataConfig = new YamlConfiguration();
+            return;
+        }
+        dataConfig = YamlConfiguration.loadConfiguration(dataFile);
+        ConfigurationSection playersSec = dataConfig.getConfigurationSection("players");
+        if (playersSec == null) return;
+
+        for (String uuidStr : playersSec.getKeys(false)) {
+            ConfigurationSection groupsSec = playersSec.getConfigurationSection(uuidStr);
+            if (groupsSec == null) continue;
+
+            for (String grup : groupsSec.getKeys(false)) {
+                ConfigurationSection entry = groupsSec.getConfigurationSection(grup);
+                if (entry == null) continue;
+
+                try {
+                    ItemStack[] contents = decodeItems(entry.getString("contents", ""));
+                    ItemStack[] armor = decodeItems(entry.getString("armor", ""));
+                    ItemStack offhand = decodeSingleItem(entry.getString("offhand", ""));
+                    double health = entry.getDouble("health", 20.0);
+                    int food = entry.getInt("food", 20);
+                    float saturation = (float) entry.getDouble("saturation", 5.0);
+                    int level = entry.getInt("level", 0);
+                    float exp = (float) entry.getDouble("exp", 0.0);
+                    Collection<PotionEffect> effects = decodeEffects(entry.getString("effects", ""));
+
+                    PlayerSnapshot snap = new PlayerSnapshot(
+                            contents, armor, offhand, health, food, saturation, level, exp, effects
+                    );
+                    snapshots.put(makeKey(UUID.fromString(uuidStr), grup), snap);
+                } catch (Exception e) {
+                    plugin.getLogger().warning("Veri okunamadi (" + uuidStr + "/" + grup + "): " + e.getMessage());
+                }
+            }
+        }
+    }
+
+    public synchronized void saveData() {
+        if (!plugin.getDataFolder().exists() && !plugin.getDataFolder().mkdirs()) {
+            return;
+        }
+        YamlConfiguration out = new YamlConfiguration();
+
+        for (Map.Entry<String, PlayerSnapshot> entry : snapshots.entrySet()) {
+            String[] parts = entry.getKey().split(":", 2);
+            if (parts.length != 2) continue;
+
+            String uuidStr = parts[0];
+            String grup = parts[1];
+            PlayerSnapshot snap = entry.getValue();
+
+            String basePath = "players." + uuidStr + "." + grup + ".";
+            out.set(basePath + "contents", encodeItems(snap.contents()));
+            out.set(basePath + "armor", encodeItems(snap.armor()));
+            out.set(basePath + "offhand", encodeSingleItem(snap.offhand()));
+            out.set(basePath + "health", snap.health());
+            out.set(basePath + "food", snap.food());
+            out.set(basePath + "saturation", snap.saturation());
+            out.set(basePath + "level", snap.level());
+            out.set(basePath + "exp", snap.exp());
+            out.set(basePath + "effects", encodeEffects(snap.effects()));
+        }
+
+        try {
+            out.save(dataFile);
+            this.dataConfig = out;
+        } catch (IOException e) {
+            plugin.getLogger().severe("inventories.yml kaydedilemedi: " + e.getMessage());
+        }
+    }
+
+    public void savePlayerGroup(Player player, String group) {
+        ItemStack[] contents = cloneItems(player.getInventory().getContents());
+        ItemStack[] armor = cloneItems(player.getInventory().getArmorContents());
+        ItemStack offhand = cloneItem(player.getInventory().getItemInOffHand());
+
+        double health = player.getHealth();
+        int food = player.getFoodLevel();
+        float saturation = player.getSaturation();
+        int level = player.getLevel();
+        float exp = player.getExp();
+        Collection<PotionEffect> effects = new ArrayList<>(player.getActivePotionEffects());
+
+        PlayerSnapshot snapshot = new PlayerSnapshot(
+                contents, armor, offhand, health, food, saturation, level, exp, effects
+        );
+        snapshots.put(makeKey(player.getUniqueId(), group), snapshot);
+    }
+
+    public void loadPlayerGroup(Player player, String group) {
+        PlayerSnapshot snapshot = snapshots.get(makeKey(player.getUniqueId(), group));
+        boolean yeniTemizle = plugin.getConfig().getBoolean("ayarlar.yeni-grupta-temizle", true);
+
+        if (snapshot == null) {
+            if (yeniTemizle && player.getGameMode() != GameMode.CREATIVE) {
+                player.getInventory().clear();
+                player.getInventory().setArmorContents(new ItemStack[4]);
+                player.getInventory().setItemInOffHand(null);
+                if (plugin.getConfig().getBoolean("ayarlar.can-ve-aclik-ayir", true)) {
+                    AttributeInstance maxHealthAttr = player.getAttribute(Attribute.MAX_HEALTH);
+                    double maxHp = maxHealthAttr != null ? maxHealthAttr.getValue() : 20.0;
+                    player.setHealth(Math.min(20.0, maxHp));
+                    player.setFoodLevel(20);
+                    player.setSaturation(5.0f);
+                }
+                if (plugin.getConfig().getBoolean("ayarlar.xp-ayir", true)) {
+                    player.setLevel(0);
+                    player.setExp(0.0f);
+                }
+                if (plugin.getConfig().getBoolean("ayarlar.iksir-efektlerini-ayir", true)) {
+                    for (PotionEffect effect : new ArrayList<>(player.getActivePotionEffects())) {
+                        player.removePotionEffect(effect.getType());
+                    }
+                }
+            }
+            player.updateInventory();
+            return;
+        }
+
+        player.getInventory().setContents(cloneItems(snapshot.contents()));
+        player.getInventory().setArmorContents(cloneItems(snapshot.armor()));
+        player.getInventory().setItemInOffHand(cloneItem(snapshot.offhand()));
+
+        if (plugin.getConfig().getBoolean("ayarlar.can-ve-aclik-ayir", true)) {
+            AttributeInstance maxHealthAttr = player.getAttribute(Attribute.MAX_HEALTH);
+            double maxHp = maxHealthAttr != null ? maxHealthAttr.getValue() : 20.0;
+            double hedefCan = Math.max(1.0, Math.min(snapshot.health(), maxHp));
+            player.setHealth(hedefCan);
+            player.setFoodLevel(Math.max(0, Math.min(20, snapshot.food())));
+            player.setSaturation(snapshot.saturation());
+        }
+
+        if (plugin.getConfig().getBoolean("ayarlar.xp-ayir", true)) {
+            player.setLevel(Math.max(0, snapshot.level()));
+            player.setExp(Math.max(0.0f, Math.min(0.999f, snapshot.exp())));
+        }
+
+        if (plugin.getConfig().getBoolean("ayarlar.iksir-efektlerini-ayir", true)) {
+            for (PotionEffect effect : new ArrayList<>(player.getActivePotionEffects())) {
+                player.removePotionEffect(effect.getType());
+            }
+            for (PotionEffect effect : snapshot.effects()) {
+                player.addPotionEffect(effect);
+            }
+        }
+
+        player.updateInventory();
+    }
+
+    private String makeKey(UUID uuid, String group) {
+        return uuid + ":" + group.toLowerCase(Locale.ROOT);
+    }
+
+    private ItemStack[] cloneItems(ItemStack[] items) {
+        if (items == null) return new ItemStack[0];
+        ItemStack[] copy = new ItemStack[items.length];
+        for (int i = 0; i < items.length; i++) {
+            copy[i] = cloneItem(items[i]);
+        }
+        return copy;
+    }
+
+    private ItemStack cloneItem(ItemStack item) {
+        return item == null ? null : item.clone();
+    }
+
+    private String encodeItems(ItemStack[] items) {
+        try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
+             BukkitObjectOutputStream oos = new BukkitObjectOutputStream(baos)) {
+            ItemStack[] safe = items == null ? new ItemStack[0] : items;
+            oos.writeInt(safe.length);
+            for (ItemStack item : safe) {
+                oos.writeObject(item);
+            }
+            oos.flush();
+            return Base64.getEncoder().encodeToString(baos.toByteArray());
+        } catch (IOException e) {
+            plugin.getLogger().warning("Envanter encode hatasi: " + e.getMessage());
+            return "";
+        }
+    }
+
+    private ItemStack[] decodeItems(String base64) {
+        if (base64 == null || base64.isEmpty()) return new ItemStack[0];
+        try (ByteArrayInputStream bais = new ByteArrayInputStream(Base64.getDecoder().decode(base64));
+             BukkitObjectInputStream ois = new BukkitObjectInputStream(bais)) {
+            int len = ois.readInt();
+            ItemStack[] items = new ItemStack[len];
+            for (int i = 0; i < len; i++) {
+                items[i] = (ItemStack) ois.readObject();
+            }
+            return items;
+        } catch (Exception e) {
+            plugin.getLogger().warning("Envanter decode hatasi: " + e.getMessage());
+            return new ItemStack[0];
+        }
+    }
+
+    private String encodeSingleItem(ItemStack item) {
+        return encodeItems(new ItemStack[]{item});
+    }
+
+    private ItemStack decodeSingleItem(String base64) {
+        ItemStack[] arr = decodeItems(base64);
+        return arr.length > 0 ? arr[0] : null;
+    }
+
+    private String encodeEffects(Collection<PotionEffect> effects) {
+        List> serialized = new ArrayList<>();
+        if (effects != null) {
+            for (PotionEffect effect : effects) {
+                serialized.add(effect.serialize());
+            }
+        }
+        try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
+             BukkitObjectOutputStream oos = new BukkitObjectOutputStream(baos)) {
+            oos.writeObject(serialized);
+            oos.flush();
+            return Base64.getEncoder().encodeToString(baos.toByteArray());
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Collection<PotionEffect> decodeEffects(String base64) {
+        List<PotionEffect> result = new ArrayList<>();
+        if (base64 == null || base64.isEmpty()) return result;
+        try (ByteArrayInputStream bais = new ByteArrayInputStream(Base64.getDecoder().decode(base64));
+             BukkitObjectInputStream ois = new BukkitObjectInputStream(bais)) {
+            List> rawList = (List>) ois.readObject();
+            for (Map<String, Object> map : rawList) {
+                result.add(new PotionEffect(map));
+            }
+        } catch (Exception ignored) {
+        }
+        return result;
+    }
+
+    public record PlayerSnapshot(
+            ItemStack[] contents,
+            ItemStack[] armor,
+            ItemStack offhand,
+            double health,
+            int food,
+            float saturation,
+            int level,
+            float exp,
+            Collection<PotionEffect> effects
+    ) {}
+}
